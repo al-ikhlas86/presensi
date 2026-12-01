@@ -646,7 +646,10 @@ public partial class MainWindow : Window
                 if (!string.IsNullOrEmpty(result.PersonName))
                 {
                     _cooldownUntil = DateTime.UtcNow.Add(CooldownAfterSuccess);
-                    ShowResultOverlay(result.PersonName, result.Message ?? "Sudah tercatat sebelumnya", false);
+                    // Hanya "Sudah tercatat ..." (presensi ganda) yang kuning bercentang. Penolakan lain (mis. "Belum tercatat presensi masuk hari ini,
+                    // tidak bisa presensi pulang.") adalah GAGAL: tanda silang merah, bukan centang.
+                    var sudahTercatat = (result.Message ?? "").StartsWith("Sudah tercatat", StringComparison.OrdinalIgnoreCase);
+                    ShowResultOverlay(result.PersonName, result.Message ?? "Sudah tercatat sebelumnya", false, gagal: !sudahTercatat);
                 }
             }
         });
