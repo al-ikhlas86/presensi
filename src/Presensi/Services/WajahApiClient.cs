@@ -138,10 +138,14 @@ public sealed class WajahApiClient
         return new HasilDaftar<AnalisisWajah> { Berhasil = true, Data = a };
     }
 
-    /// <summary>Mengirim satu sampel (jenis: siswa | guru | pegawai; angle: front | left | right; nomor 1..3 = front_1..front_3). Berhasil = diterima face-service; ditolak karena kualitas = false + pesan.</summary>
-    public async Task<HasilDaftar<bool>> KirimSampelAsync(string jenis, int id, string angle, int nomor, byte[] jpeg)
+    /// <summary>
+    /// Mengirim satu foto pendaftaran cincin arah (jenis: siswa | guru | pegawai; angle: front atau salah satu dari delapan arah). refYaw/refPitch = pose saat hadap lurus;
+    /// terakhir = foto arah terakhir (server membuang sampel lama). Frame dikirim mentah (tidak dicerminkan). Berhasil = diterima face-service; ditolak = false + pesan.
+    /// </summary>
+    public async Task<HasilDaftar<bool>> KirimSampelAsync(string jenis, int id, string angle, byte[] jpeg, double refYaw, double refPitch, bool terakhir)
     {
-        var (ok, pesan, _) = await KirimAsync(HttpMethod.Post, "wajah/sampel", new { jenis, id, angle, nomor, image_base64 = Convert.ToBase64String(jpeg) }).ConfigureAwait(false);
+        var badan = new { jenis, id, angle, nomor = 1, image_base64 = Convert.ToBase64String(jpeg), cermin_foto = false, ref_yaw = refYaw, ref_pitch = refPitch, terakhir };
+        var (ok, pesan, _) = await KirimAsync(HttpMethod.Post, "wajah/sampel", badan).ConfigureAwait(false);
         return new HasilDaftar<bool> { Berhasil = ok, Pesan = pesan, Data = ok };
     }
 

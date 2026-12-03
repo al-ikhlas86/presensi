@@ -20,8 +20,9 @@ public static class GeometriWajah
     private const double SimpanganMaks = 0.35;
     private const double LebarMin = 0.55;
     private const double LebarMaks = 0.95;
-    private const double BlurMin = 30;
-    private const double TerangMin = 45;
+    public const double BlurMin = 30;
+    public const double TerangMin = 45;
+    public const double TerangMaks = 212; // server menolak > 220
 
     /// <summary>Satu petunjuk terpenting, atau null bila posisi pas. Geser horizontal sengaja netral (arah cermin kamera kiosk tidak diuji).</summary>
     public static string? Nilai(AnalisisWajah a, double frameW, double frameH, double kotakW, double kotakH)
@@ -54,6 +55,7 @@ public static class GeometriWajah
         else if (Math.Abs(a.Yaw) > YawLamaMaks) return "Hadap lurus ke kamera";
 
         if (a.Brightness is { } br && br < TerangMin) return "Cari tempat yang lebih terang";
+        if (a.Brightness is { } silau && silau > TerangMaks) return "Terlalu silau, kurangi cahaya langsung ke wajah";
         if (a.Blur is { } bl && bl < BlurMin) return "Diam sebentar";
         return null;
     }
