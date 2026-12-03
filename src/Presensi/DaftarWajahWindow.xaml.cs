@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using OpenCvSharp;
 using Presensi.Logging;
 using Presensi.Services;
@@ -19,7 +20,8 @@ namespace Presensi;
 /// Pendaftaran wajah massal di kiosk: petugas memilih kelompok (kelas siswa, guru, atau pegawai), lalu mendaftarkan orangnya satu per satu. Gaya CINCIN ARAH (2026-12-03,
 /// sama dengan web/HP): (1) hadap lurus di dalam lingkaran (foto depan = acuan), (2) menoleh ke delapan arah mengikuti sektor yang menyala; cincin putih jadi hijau tiap
 /// foto arah diterima server (logika: Services/CincinArah). Mode "lanjut otomatis": begitu satu orang lengkap, orang berikutnya (urut abjad, yang sudah lengkap dilewati)
-/// langsung dimulai tanpa klik; sebelum itu orang sebelumnya harus menyingkir dari kamera. Validasi akhir di server. Frame datang dari MainWindow (thread kamera) lewat
+/// langsung dimulai tanpa klik; sebelum itu orang sebelumnya harus menyingkir dari kamera. Penolakan (wajah sudah terdaftar, mutu, jaringan) TIDAK menghentikan sesi:
+/// tampil simbol besar, lalu sesi berjalan terus; hanya petugas yang menghentikan. Validasi akhir di server. Frame datang dari MainWindow (thread kamera) lewat
 /// <see cref="TerimaFrameMentah"/>; semua pembaruan UI lewat Dispatcher.
 /// </summary>
 public partial class DaftarWajahWindow : Window
@@ -55,10 +57,16 @@ public partial class DaftarWajahWindow : Window
     private volatile int _generasi;                   // naik bila antrean dibuang: kiriman lama diabaikan
     private DateTime _tahanPesanHingga = DateTime.MinValue; // pesan penting tidak langsung ditimpa petunjuk berikutnya
 
+    private enum Simbol { Ditolak, Gagal, Berhasil }
+    private long _jedaSampai;          // tick UTC: selama simbol baru muncul, frame tidak dianalisis
+    private bool _merah;               // lingkaran merah selama simbol penolakan tampil (UI thread)
+    private readonly DispatcherTimer _tutupHasil = new();
+
     public DaftarWajahWindow(WajahApiClient api)
     {
         _api = api;
         InitializeComponent();
+        _tutupHasil.Tick += (_, _) => SembunyikanHasil();
         Loaded += async (_, _) => await MuatKelompokAsync();
     }
 
@@ -74,6 +82,7 @@ public partial class DaftarWajahWindow : Window
     {
         if (!_aktif || _tertutup) return;
         var sekarang = DateTime.UtcNow;
+        if (sekarang.Ticks < Interlocked.Read(ref _jedaSampai)) return;
         if (sekarang - _terakhirAnalisis < JedaAnalisis) return;
         if (Interlocked.Increment(ref _sibuk) > 2) { Interlocked.Decrement(ref _sibuk); return; }
         _terakhirAnalisis = sekarang;
@@ -106,12 +115,15 @@ public partial class DaftarWajahWindow : Window
                 _penahan.Reset();
                 if (a.WajahTerdeteksi) { Tampil($"Menunggu {orang.Nama} maju. Orang sebelumnya silakan menyingkir dari kamera.", false); return; }
                 _tungguKosong = false;
+                _ = Dispatcher.BeginInvoke(new Action(() => { if (sesi == _sesi) SembunyikanHasil(); }));
                 Tampil($"{orang.Nama}, silakan maju - {PetunjukAwal.ToLowerInvariant()}", false);
                 return;
             }
 
             if (!a.WajahTerdeteksi) { Batal(); Tampil("Wajah belum terlihat - masuk ke lingkaran", false); return; }
             if (a.JumlahWajah > 1) { Batal(); Tampil("Hanya satu orang di dalam lingkaran", false); return; }
+
+            _ = Dispatcher.BeginInvoke(new Action(() => { if (sesi == _sesi && !_tutupHasil.IsEnabled && !_tungguKosong) SembunyikanHasil(); }));
 
             if (!_putar)
             {
@@ -140,12 +152,23 @@ public partial class DaftarWajahWindow : Window
                     if (!_aktif || _tertutup || sesi != _sesi) return;
                     if (depan.Duplikat)
                     {
-                        // Wajah orang lain yang sudah terdaftar: hentikan, jangan mencoba berulang-ulang.
+                        // Wajah orang lain yang sudah terdaftar: tolak dengan simbol besar, sesi TETAP berjalan. Nama yang sama menunggu sampai wajah itu menyingkir
+                        // (tidak otomatis pindah nama, supaya orang berikutnya tidak terdaftar atas nama yang salah).
                         var pesan = depan.Pesan ?? "Wajah ini sudah terdaftar atas nama orang lain.";
-                        await Dispatcher.InvokeAsync(() => Selesai(pesan));
+                        _tungguKosong = true;
+                        Jeda(2500);
+                        await Dispatcher.InvokeAsync(() => { if (sesi == _sesi) TampilHasil(Simbol.Ditolak, "Wajah sudah terdaftar", pesan, 0); });
+                        Tampil($"Silakan menyingkir dari kamera. Menunggu {orang.Nama} maju.", false, tahanPesanMs: 2500);
                         return;
                     }
-                    if (!depan.Berhasil) { Tampil("Foto ditolak: " + (depan.Pesan ?? "coba lagi"), false, tahanPesanMs: 2500); return; }
+                    if (!depan.Berhasil)
+                    {
+                        var alasan = depan.Pesan ?? "Coba lagi";
+                        Jeda(2000);
+                        await Dispatcher.InvokeAsync(() => { if (sesi == _sesi) TampilHasil(Simbol.Gagal, depan.GagalJaringan ? "Koneksi gagal" : "Foto ditolak", alasan, 2000); });
+                        Tampil("Foto ditolak: " + alasan, false, tahanPesanMs: 2000);
+                        return;
+                    }
                     lock (_kunci)
                     {
                         _diterima.Add("front");
@@ -194,6 +217,36 @@ public partial class DaftarWajahWindow : Window
     private void Batal()
     {
         _penahan.Reset();
+    }
+
+    // ---- simbol hasil ----
+
+    private void Jeda(int ms) => Interlocked.Exchange(ref _jedaSampai, DateTime.UtcNow.AddMilliseconds(ms).Ticks);
+
+    /// <summary>UI thread. durasiMs 0 = bertahan sampai kamera kosong / sesi berganti.</summary>
+    private void TampilHasil(Simbol simbol, string judul, string rinci, int durasiMs)
+    {
+        if (_tertutup) return;
+        _tutupHasil.Stop();
+        HasilBulat.Fill = new SolidColorBrush(simbol == Simbol.Berhasil ? Color.FromRgb(0x22, 0xC5, 0x5E) : simbol == Simbol.Gagal ? Color.FromRgb(0xF5, 0x9E, 0x0B) : Color.FromRgb(0xEF, 0x44, 0x44));
+        HasilTanda.Data = Geometry.Parse(simbol == Simbol.Berhasil ? "M 55,105 L 88,138 L 148,66" : simbol == Simbol.Gagal ? "M 100,50 L 100,118 M 100,150 L 100,151" : "M 62,62 L 138,138 M 138,62 L 62,138");
+        HasilJudul.Text = judul;
+        HasilRinci.Text = rinci;
+        HasilOverlay.Visibility = Visibility.Visible;
+        _merah = simbol == Simbol.Ditolak;
+        GambarCincin(_gambar);
+        if (durasiMs <= 0) return;
+        _tutupHasil.Interval = TimeSpan.FromMilliseconds(durasiMs);
+        _tutupHasil.Start();
+    }
+
+    private void SembunyikanHasil()
+    {
+        _tutupHasil.Stop();
+        if (HasilOverlay.Visibility != Visibility.Visible) return;
+        HasilOverlay.Visibility = Visibility.Collapsed;
+        _merah = false;
+        GambarCincin(_gambar);
     }
 
     // ---- antrean kirim ----
@@ -320,7 +373,7 @@ public partial class DaftarWajahWindow : Window
         var putih = new SolidColorBrush(Colors.White);
         var putihRedup = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF));
         var alas = new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)); // alas gelap: garis tetap terbaca di latar yang sangat terang
-        var warnaLingkar = g.Bagus || g.Putar ? hijau : new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+        var warnaLingkar = _merah ? new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44)) : g.Bagus || g.Putar ? hijau : new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
 
         TambahLingkaran(cx, cy, r, alas, 8);
         TambahLingkaran(cx, cy, r, warnaLingkar, 3.5);
@@ -435,6 +488,8 @@ public partial class DaftarWajahWindow : Window
         BuangAntrean();
         _tahanPesanHingga = DateTime.MinValue;
         _memeriksa = false;
+        Jeda(0);
+        SembunyikanHasil();
         _orang = orang;
         _putar = false;
         lock (_kunci) _pelacak.Reset();
@@ -455,6 +510,7 @@ public partial class DaftarWajahWindow : Window
     {
         _aktif = false;
         _sesi++;
+        SembunyikanHasil();
         BuangAntrean();
         KelompokCombo.IsEnabled = true;
         OrangList.IsEnabled = true;
@@ -477,19 +533,24 @@ public partial class DaftarWajahWindow : Window
         if (berikut is null)
         {
             PetunjukText.Text = $"✓ {orang.Nama} selesai. Semua di kelompok ini sudah lengkap.";
+            TampilHasil(Simbol.Berhasil, orang.Nama, "Terdaftar. Semua di kelompok ini sudah lengkap.", 3000);
             OrangList.SelectedItem = baru.FirstOrDefault(o => o.Id == orang.Id);
             return;
         }
         if (berikut.Id == orang.Id)
         {
-            // Server belum mencatat sampel orang ini: jangan mengulang diam-diam tanpa akhir.
-            PetunjukText.Text = $"{orang.Nama} belum tercatat lengkap di server. Periksa koneksi lalu daftarkan ulang.";
+            // Server belum mencatat sampel orang ini: beri tahu dengan jelas, lalu ulangi setelah kamera kosong (sesi tidak berhenti sendiri).
             OrangList.SelectedItem = berikut;
+            _orangTerakhir = "";
+            MulaiUntuk(berikut);
+            Jeda(3000);
+            TampilHasil(Simbol.Gagal, "Belum tercatat lengkap", $"{orang.Nama} diulang. Periksa koneksi internet.", 3000);
             return;
         }
         OrangList.SelectedItem = berikut;
-        if (LanjutOtomatisCheck.IsChecked == true) MulaiUntuk(berikut);
+        if (LanjutOtomatisCheck.IsChecked == true) { MulaiUntuk(berikut); Jeda(2000); }
         else PetunjukText.Text = $"✓ {orang.Nama} selesai. Pilih orang berikutnya.";
+        TampilHasil(Simbol.Berhasil, orang.Nama, "Berhasil didaftarkan", 2000);
     }
 
     private void Tutup_Click(object sender, RoutedEventArgs e) => Close();
@@ -498,5 +559,6 @@ public partial class DaftarWajahWindow : Window
     {
         _aktif = false;
         _tertutup = true;
+        _tutupHasil.Stop();
     }
 }

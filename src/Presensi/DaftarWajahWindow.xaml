@@ -23,6 +23,19 @@
                     <Image x:Name="KameraImage" Stretch="Uniform" />
                     <!-- Lingkaran + cincin progres (digambar di code-behind): wajah cukup masuk lingkaran, cincin terisi hijau -->
                     <Canvas x:Name="CincinCanvas" IsHitTestVisible="False" ClipToBounds="True" SizeChanged="CincinCanvas_SizeChanged" />
+                    <!-- Simbol BESAR hasil (seperti layar presensi): merah X = wajah sudah terdaftar, kuning ! = gagal/ditolak, hijau centang = berhasil. Lingkaran tetap terlihat. -->
+                    <Border x:Name="HasilOverlay" Visibility="Collapsed" IsHitTestVisible="False" Background="#66000000">
+                        <Viewbox Stretch="Uniform" StretchDirection="DownOnly" Margin="24">
+                            <StackPanel Width="640" VerticalAlignment="Center">
+                                <Grid Width="200" Height="200" HorizontalAlignment="Center">
+                                    <Ellipse x:Name="HasilBulat" Fill="#EF4444" />
+                                    <Path x:Name="HasilTanda" Stroke="White" StrokeThickness="18" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Grid>
+                                <TextBlock x:Name="HasilJudul" Foreground="White" FontSize="38" FontWeight="Bold" TextAlignment="Center" TextWrapping="Wrap" Margin="0,18,0,0" />
+                                <TextBlock x:Name="HasilRinci" Foreground="#E5E7EB" FontSize="22" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Viewbox>
+                    </Border>
                 </Grid>
             </Border>
         </DockPanel>
