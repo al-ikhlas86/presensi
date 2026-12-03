@@ -48,6 +48,8 @@ public sealed class HasilDaftar<T>
     public T? Data { get; set; }
     /// <summary>True = permintaan tidak sampai/tidak dijawab server (boleh dicoba lagi), bukan ditolak.</summary>
     public bool GagalJaringan { get; set; }
+    /// <summary>True = wajah sudah terdaftar atas nama orang lain: pendaftaran orang ini harus dihentikan.</summary>
+    public bool Duplikat { get; set; }
 }
 
 public sealed class AnalisisWajah
@@ -148,7 +150,8 @@ public sealed class WajahApiClient
     {
         var badan = new { jenis, id, angle, nomor = 1, image_base64 = Convert.ToBase64String(jpeg), cermin_foto = false, ref_yaw = refYaw, ref_pitch = refPitch, terakhir };
         var (ok, pesan, isi) = await KirimAsync(HttpMethod.Post, "wajah/sampel", badan).ConfigureAwait(false);
-        return new HasilDaftar<bool> { Berhasil = ok, Pesan = pesan, Data = ok, GagalJaringan = !ok && isi is null };
+        var ganda = !ok && isi is { } root && root.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object && Teks(d, "status") == "duplicate";
+        return new HasilDaftar<bool> { Berhasil = ok, Pesan = pesan, Data = ok, GagalJaringan = !ok && isi is null, Duplikat = ganda };
     }
 
     private async Task<(bool Ok, string? Pesan, JsonElement? Isi)> KirimAsync(HttpMethod metode, string jalur, object? badan)

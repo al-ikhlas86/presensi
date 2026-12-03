@@ -34,6 +34,7 @@ public partial class DaftarWajahWindow : Window
     private string _jenis = "siswa";       // jenis kelompok yang sedang dikerjakan: siswa | guru | pegawai
     private string? _orangTerakhir;        // "jenis:id" orang yang terakhir dimulai; berganti orang = wajib ada jeda kosong
     private volatile bool _putar;          // false = fase hadap lurus, true = fase delapan arah
+    private volatile bool _memeriksa;      // foto depan sedang diperiksa server: belum boleh lanjut
     private double _acuanYaw;
     private double _acuanPitch;
     private readonly PelacakArah _pelacak = new();
@@ -87,7 +88,7 @@ public partial class DaftarWajahWindow : Window
             var sesi = _sesi;
             var orang = _orang;
             var jenis = _jenis;
-            if (orang == null) return;
+            if (orang == null || _memeriksa) return;
             bool semua;
             lock (_kunci) semua = _putar && _pelacak.SemuaSelesai;
             if (semua) { Tampil($"Lengkap! Menyimpan {Math.Max(0, _menunggu)} foto...", true); return; }
@@ -97,7 +98,7 @@ public partial class DaftarWajahWindow : Window
             if (!analisis.Berhasil || analisis.Data is null) { Batal(); Tampil(analisis.Pesan ?? "Gagal menghubungi server, mencoba lagi...", false); return; }
             var a = analisis.Data;
             lock (_kunci) semua = _putar && _pelacak.SemuaSelesai;
-            if (semua) return; // jawaban yang datang setelah lengkap tidak boleh mengubah status
+            if (semua || _memeriksa) return; // jawaban yang datang setelah lengkap / selagi foto depan diperiksa tidak boleh mengubah status
 
             // Orang sebelumnya baru selesai: tunggu kamera kosong dulu, supaya wajahnya tidak terdaftar atas nama orang berikutnya.
             if (_tungguKosong)
@@ -121,17 +122,44 @@ public partial class DaftarWajahWindow : Window
                 if (a.PoseYaw is not { } yawLurus || a.PosePitch is not { } pitchLurus) { Tampil("Pose wajah belum terbaca, tahan sebentar", false, isi); return; }
                 if (!siapLurus) { Tampil("Tahan posisi...", true, isi); return; }
                 _penahan.Reset();
-                // Langsung lanjut ke delapan arah; foto depan dikirim di latar belakang (bila ditolak, kembali ke sini).
+                // Foto depan DITUNGGU: server memeriksa wajah ganda dan mutu dulu. Layar tidak boleh bilang "terekam" sebelum diterima.
                 lock (_kunci)
                 {
-                    if (_putar) return; // analisis lain yang berjalan bersamaan sudah memulainya
-                    _acuanYaw = yawLurus;
-                    _acuanPitch = pitchLurus;
-                    _pelacak.Reset();
-                    _putar = true;
+                    if (_putar || _memeriksa) return; // analisis lain yang berjalan bersamaan sudah menanganinya
+                    _memeriksa = true;
                 }
-                Antrekan(jenis, orang, "front", jpeg, yawLurus, pitchLurus);
-                Tampil("Wajah depan terekam. Sekarang gerakkan kepala ke segala arah", true, tahanPesanMs: 1500);
+                try
+                {
+                    Tampil("Memeriksa wajah...", true, tahanPesanMs: 60000);
+                    var depan = await _api.KirimSampelAsync(jenis, orang.Id, "front", jpeg, yawLurus, pitchLurus, false).ConfigureAwait(false);
+                    for (var coba = 1; coba < 3 && !depan.Berhasil && depan.GagalJaringan && sesi == _sesi; coba++)
+                    {
+                        await Task.Delay(700).ConfigureAwait(false);
+                        depan = await _api.KirimSampelAsync(jenis, orang.Id, "front", jpeg, yawLurus, pitchLurus, false).ConfigureAwait(false);
+                    }
+                    if (!_aktif || _tertutup || sesi != _sesi) return;
+                    if (depan.Duplikat)
+                    {
+                        // Wajah orang lain yang sudah terdaftar: hentikan, jangan mencoba berulang-ulang.
+                        var pesan = depan.Pesan ?? "Wajah ini sudah terdaftar atas nama orang lain.";
+                        await Dispatcher.InvokeAsync(() => Selesai(pesan));
+                        return;
+                    }
+                    if (!depan.Berhasil) { Tampil("Foto ditolak: " + (depan.Pesan ?? "coba lagi"), false, tahanPesanMs: 2500); return; }
+                    lock (_kunci)
+                    {
+                        _diterima.Add("front");
+                        _acuanYaw = yawLurus;
+                        _acuanPitch = pitchLurus;
+                        _pelacak.Reset();
+                        _putar = true;
+                    }
+                    Tampil("Wajah depan terekam. Sekarang gerakkan kepala ke segala arah", true, tahanPesanMs: 1500);
+                }
+                finally
+                {
+                    _memeriksa = false;
+                }
                 return;
             }
 
@@ -195,7 +223,7 @@ public partial class DaftarWajahWindow : Window
         {
             if (generasi != _generasi || _tertutup) return;
             bool terakhir; // hanya foto yang melengkapi sembilan: server lalu membuang sampel lama
-            lock (_kunci) terakhir = kode != "front" && !_diterima.Contains(kode) && _diterima.Count == CincinArah.JumlahArah;
+            lock (_kunci) terakhir = !_diterima.Contains(kode) && _diterima.Count == CincinArah.JumlahArah; // sudah termasuk foto depan
             var kirim = await _api.KirimSampelAsync(jenis, orang.Id, kode, jpeg, refYaw, refPitch, terakhir).ConfigureAwait(false);
             for (var coba = 1; coba < 3 && !kirim.Berhasil && kirim.GagalJaringan && generasi == _generasi; coba++)
             {
@@ -218,20 +246,9 @@ public partial class DaftarWajahWindow : Window
             }
 
             var alasan = kirim.Pesan ?? "coba lagi";
-            if (kode == "front")
-            {
-                BuangAntrean();
-                lock (_kunci) _pelacak.Reset();
-                _putar = false;
-                _penahan.Reset();
-                Tampil("Ulangi hadap lurus: " + alasan, false, tahanPesanMs: 3500);
-            }
-            else
-            {
-                var k = Array.IndexOf(CincinArah.Kode, kode);
-                lock (_kunci) _pelacak.BatalSelesai(k);
-                Tampil($"Ulangi arah {CincinArah.Nama[k]}: {alasan}", false, tahanPesanMs: 2500);
-            }
+            var k = Array.IndexOf(CincinArah.Kode, kode);
+            lock (_kunci) _pelacak.BatalSelesai(k);
+            Tampil($"Ulangi arah {CincinArah.Nama[k]}: {alasan}", false, tahanPesanMs: 2500);
         }
         catch (Exception ex)
         {
@@ -417,6 +434,7 @@ public partial class DaftarWajahWindow : Window
         _sesi++;
         BuangAntrean();
         _tahanPesanHingga = DateTime.MinValue;
+        _memeriksa = false;
         _orang = orang;
         _putar = false;
         lock (_kunci) _pelacak.Reset();
