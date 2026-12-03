@@ -46,6 +46,8 @@ public sealed class HasilDaftar<T>
     public bool Berhasil { get; set; }
     public string? Pesan { get; set; }
     public T? Data { get; set; }
+    /// <summary>True = permintaan tidak sampai/tidak dijawab server (boleh dicoba lagi), bukan ditolak.</summary>
+    public bool GagalJaringan { get; set; }
 }
 
 public sealed class AnalisisWajah
@@ -145,8 +147,8 @@ public sealed class WajahApiClient
     public async Task<HasilDaftar<bool>> KirimSampelAsync(string jenis, int id, string angle, byte[] jpeg, double refYaw, double refPitch, bool terakhir)
     {
         var badan = new { jenis, id, angle, nomor = 1, image_base64 = Convert.ToBase64String(jpeg), cermin_foto = false, ref_yaw = refYaw, ref_pitch = refPitch, terakhir };
-        var (ok, pesan, _) = await KirimAsync(HttpMethod.Post, "wajah/sampel", badan).ConfigureAwait(false);
-        return new HasilDaftar<bool> { Berhasil = ok, Pesan = pesan, Data = ok };
+        var (ok, pesan, isi) = await KirimAsync(HttpMethod.Post, "wajah/sampel", badan).ConfigureAwait(false);
+        return new HasilDaftar<bool> { Berhasil = ok, Pesan = pesan, Data = ok, GagalJaringan = !ok && isi is null };
     }
 
     private async Task<(bool Ok, string? Pesan, JsonElement? Isi)> KirimAsync(HttpMethod metode, string jalur, object? badan)

@@ -13,16 +13,18 @@ public static class CincinArah
     public const int JumlahArah = 8;
     public const int TikPerSektor = 8;
     public const int TotalTik = JumlahArah * TikPerSektor;
-    // 1.0 = yaw 18 derajat ATAU pitch 12 derajat (diagonal tiap sumbu sekitar 70%); server memakai lantai lebih rendah.
-    public const double YawRef = 18;
-    public const double PitchRef = 12;
+    // 1.0 = yaw 16 derajat ATAU pitch 10 derajat (diagonal tiap sumbu sekitar 70%); server memakai lantai lebih rendah.
+    public const double YawRef = 16;
+    public const double PitchRef = 10;
     public const double MagMin = 1;
     public const double MagMaks = 2.8;
-    public const int DwellPerlu = 2;
+    public const int DwellPerlu = 1; // satu pembacaan baik cukup (mengalir); server tetap memverifikasi pose foto itu
     public const double HisteresisDerajat = 28;
 
     /// <summary>Kode sudut ke server, urut berlawanan arah jarum jam dari kanan (indeks = nomor sektor, sudut = indeks x 45).</summary>
     public static readonly string[] Kode = { "right", "upright", "up", "upleft", "left", "downleft", "down", "downright" };
+
+    public static readonly string[] Nama = { "kanan", "kanan atas", "atas", "kiri atas", "kiri", "kiri bawah", "bawah", "kanan bawah" };
 
     public static readonly string[] Perintah =
     {
@@ -148,6 +150,13 @@ public sealed class PelacakArah
         _selesai[k] = true;
         _terakhirSelesai = k;
         Batalkan();
+    }
+
+    /// <summary>Server menolak foto sektor yang sudah terlanjur ditandai selesai: buka lagi.</summary>
+    public void BatalSelesai(int k)
+    {
+        _selesai[k] = false;
+        if (_terakhirSelesai == k) _terakhirSelesai = k - 1;
     }
 
     public void Batalkan()
