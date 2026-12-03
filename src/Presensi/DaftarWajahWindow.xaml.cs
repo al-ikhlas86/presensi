@@ -90,12 +90,14 @@ public partial class DaftarWajahWindow : Window
             if (orang == null) return;
             bool semua;
             lock (_kunci) semua = _putar && _pelacak.SemuaSelesai;
-            if (semua) { Tampil($"Memproses {Math.Max(0, _menunggu)} foto, tunggu sebentar...", true); return; }
+            if (semua) { Tampil($"Lengkap! Menyimpan {Math.Max(0, _menunggu)} foto...", true); return; }
 
             var analisis = await _api.AnalisisAsync(jpeg).ConfigureAwait(false);
             if (!_aktif || _tertutup || sesi != _sesi) return;
             if (!analisis.Berhasil || analisis.Data is null) { Batal(); Tampil(analisis.Pesan ?? "Gagal menghubungi server, mencoba lagi...", false); return; }
             var a = analisis.Data;
+            lock (_kunci) semua = _putar && _pelacak.SemuaSelesai;
+            if (semua) return; // jawaban yang datang setelah lengkap tidak boleh mengubah status
 
             // Orang sebelumnya baru selesai: tunggu kamera kosong dulu, supaya wajahnya tidak terdaftar atas nama orang berikutnya.
             if (_tungguKosong)
@@ -129,7 +131,7 @@ public partial class DaftarWajahWindow : Window
                     _putar = true;
                 }
                 Antrekan(jenis, orang, "front", jpeg, yawLurus, pitchLurus);
-                Tampil("Wajah depan terekam. Gerakkan kepala ke arah panah", true, tahanPesanMs: 1500);
+                Tampil("Wajah depan terekam. Sekarang gerakkan kepala ke segala arah", true, tahanPesanMs: 1500);
                 return;
             }
 
@@ -341,19 +343,6 @@ public partial class DaftarWajahWindow : Window
         var sorot = TambahTanda(target, putih, 6.5);
         sorot.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, 0.3, TimeSpan.FromMilliseconds(550)) { AutoReverse = true, RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
         TambahTanda(lit, hijau, 5);
-
-        // Panah di dalam lingkaran menunjuk sektor yang disorot: ke sanalah kepala digerakkan.
-        if (g.Putar && g.Tujuan >= 0)
-        {
-            var t = -g.Tujuan * 45 * Math.PI / 180;
-            double c = Math.Cos(t), sn = Math.Sin(t);
-            System.Windows.Point Titik(double maju, double samping) => new(cx + c * maju - sn * samping, cy + sn * maju + c * samping);
-            var panah = new Polygon { Fill = putih, Stroke = alas, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round };
-            panah.Points.Add(Titik(r - 8, 0));
-            panah.Points.Add(Titik(r - 34, 18));
-            panah.Points.Add(Titik(r - 34, -18));
-            CincinCanvas.Children.Add(panah);
-        }
     }
 
     private void TambahLingkaran(double cx, double cy, double r, Brush warna, double tebal)

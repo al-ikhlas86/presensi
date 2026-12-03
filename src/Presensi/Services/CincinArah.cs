@@ -23,6 +23,8 @@ public static class CincinArah
     // Komponen minimal per sumbu, sedikit di atas lantai server (arah.py: tunggal yaw 8 / pitch 5, serong 5.5 / 3.5).
     private const double SumbuMinTunggal = 0.57;
     private const double SumbuMinSerong = 0.38;
+    /// <summary>Kepala harus bergeser sejauh ini dari pose foto arah sebelumnya: satu pose diam tidak boleh mengisi dua sektor dengan foto kembar.</summary>
+    public const double GeserMin = 0.45;
 
     /// <summary>Apakah gerak kepala cukup untuk sektor k menurut aturan server?</summary>
     public static bool CukupUntuk(int k, double mag, double derajat)
@@ -92,11 +94,14 @@ public sealed class PelacakArah
 {
     private readonly bool[] _selesai = new bool[CincinArah.JumlahArah];
     private int _terakhirSelesai = -1;
+    private double? _terekamX, _terekamY; // pose foto arah terakhir
+    private double _dilihatX, _dilihatY;
 
     public void Reset()
     {
         Array.Clear(_selesai, 0, _selesai.Length);
         _terakhirSelesai = -1;
+        _terekamX = _terekamY = null;
     }
 
     public int JumlahSelesai
@@ -134,6 +139,10 @@ public sealed class PelacakArah
     public int Catat(double mag, double derajat)
     {
         if (mag < CincinArah.MagMin || mag > CincinArah.MagMaks) return -1;
+        double xn = mag * Math.Cos(derajat * Math.PI / 180), yn = mag * Math.Sin(derajat * Math.PI / 180);
+        if (_terekamX is { } tx && _terekamY is { } ty && Math.Sqrt((xn - tx) * (xn - tx) + (yn - ty) * (yn - ty)) < CincinArah.GeserMin) return -1;
+        _dilihatX = xn;
+        _dilihatY = yn;
         var terbaik = -1;
         var selisihTerbaik = CincinArah.ToleransiIsi;
         for (var k = 0; k < CincinArah.JumlahArah; k++)
@@ -147,6 +156,8 @@ public sealed class PelacakArah
 
     public void Selesaikan(int k)
     {
+        _terekamX = _dilihatX;
+        _terekamY = _dilihatY;
         _selesai[k] = true;
         _terakhirSelesai = k;
     }
@@ -154,6 +165,7 @@ public sealed class PelacakArah
     /// <summary>Server menolak foto sektor yang sudah terlanjur ditandai selesai: buka lagi.</summary>
     public void BatalSelesai(int k)
     {
+        _terekamX = _terekamY = null;
         _selesai[k] = false;
         if (_terakhirSelesai == k) _terakhirSelesai = k - 1;
     }
