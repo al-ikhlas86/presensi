@@ -16,10 +16,24 @@ public static class CincinArah
     // 1.0 = yaw 16 derajat ATAU pitch 10 derajat (diagonal tiap sumbu sekitar 70%); server memakai lantai lebih rendah.
     public const double YawRef = 16;
     public const double PitchRef = 10;
-    public const double MagMin = 1;
+    public const double MagMin = 0.85;
     public const double MagMaks = 2.8;
-    public const int DwellPerlu = 1; // satu pembacaan baik cukup (mengalir); server tetap memverifikasi pose foto itu
-    public const double HisteresisDerajat = 28;
+    /// <summary>Kepala boleh melenceng sejauh ini dari pusat sektor yang BELUM terisi dan tetap mengisinya.</summary>
+    public const double ToleransiIsi = 40;
+    // Komponen minimal per sumbu, sedikit di atas lantai server (arah.py: tunggal yaw 8 / pitch 5, serong 5.5 / 3.5).
+    private const double SumbuMinTunggal = 0.57;
+    private const double SumbuMinSerong = 0.38;
+
+    /// <summary>Apakah gerak kepala cukup untuk sektor k menurut aturan server?</summary>
+    public static bool CukupUntuk(int k, double mag, double derajat)
+    {
+        var xn = mag * Math.Cos(derajat * Math.PI / 180);
+        var yn = mag * Math.Sin(derajat * Math.PI / 180);
+        var dx = (int)Math.Round(Math.Cos(k * 45 * Math.PI / 180));
+        var dy = (int)Math.Round(Math.Sin(k * 45 * Math.PI / 180));
+        var min = dx != 0 && dy != 0 ? SumbuMinSerong : SumbuMinTunggal;
+        return (dx == 0 || dx * xn >= min) && (dy == 0 || dy * yn >= min);
+    }
 
     /// <summary>Kode sudut ke server, urut berlawanan arah jarum jam dari kanan (indeks = nomor sektor, sudut = indeks x 45).</summary>
     public static readonly string[] Kode = { "right", "upright", "up", "upleft", "left", "downleft", "down", "downright" };
@@ -73,19 +87,15 @@ public static class CincinArah
     }
 }
 
-/// <summary>Pelacak delapan sektor: mana yang sudah selesai, mana yang sedang ditahan, mana tujuan berikutnya. Boleh diisi dalam urutan apa pun.</summary>
+/// <summary>Pelacak delapan sektor. Sektor terisi SEKETIKA begitu kepala mengarah ke sana (satu pembacaan, tanpa ditahan), urutan bebas.</summary>
 public sealed class PelacakArah
 {
     private readonly bool[] _selesai = new bool[CincinArah.JumlahArah];
-    private int _kandidat = -1;
-    private int _hitung;
     private int _terakhirSelesai = -1;
 
     public void Reset()
     {
         Array.Clear(_selesai, 0, _selesai.Length);
-        _kandidat = -1;
-        _hitung = 0;
         _terakhirSelesai = -1;
     }
 
@@ -112,44 +122,33 @@ public sealed class PelacakArah
         return -1;
     }
 
-    /// <summary>Isi 0..1 tiap sektor: penuh bila selesai, sebagian selagi ditahan (salinan untuk digambar di thread UI).</summary>
+    /// <summary>Isi 0 atau 1 tiap sektor (salinan untuk digambar di thread UI).</summary>
     public double[] Isi()
     {
         var hasil = new double[CincinArah.JumlahArah];
-        for (var k = 0; k < hasil.Length; k++)
-            hasil[k] = _selesai[k] ? 1 : k == _kandidat ? Math.Min(1, (double)_hitung / CincinArah.DwellPerlu) : 0;
+        for (var k = 0; k < hasil.Length; k++) hasil[k] = _selesai[k] ? 1 : 0;
         return hasil;
     }
 
-    /// <summary>
-    /// Satu pembacaan. <paramref name="valid"/> false (wajah hilang/buram/di luar jangkauan) membatalkan kemajuan menahan.
-    /// Hasil: sektor yang dituju kepala (-1 bila belum cukup menoleh), sedang menahan sektor yang belum selesai, dan apakah foto arah boleh diambil.
-    /// </summary>
-    public (int Indeks, bool Menahan, bool Siap) Catat(bool valid, double mag, double derajat)
+    /// <summary>Satu pembacaan baik: sektor belum terisi yang paling dekat dengan arah kepala dan gerakannya cukup; -1 bila tidak ada.</summary>
+    public int Catat(double mag, double derajat)
     {
-        if (!valid || mag < CincinArah.MagMin || mag > CincinArah.MagMaks)
+        if (mag < CincinArah.MagMin || mag > CincinArah.MagMaks) return -1;
+        var terbaik = -1;
+        var selisihTerbaik = CincinArah.ToleransiIsi;
+        for (var k = 0; k < CincinArah.JumlahArah; k++)
         {
-            Batalkan();
-            return (-1, false, false);
+            if (_selesai[k] || !CincinArah.CukupUntuk(k, mag, derajat)) continue;
+            var d = CincinArah.SelisihSudut(derajat, k * 45);
+            if (d <= selisihTerbaik) { terbaik = k; selisihTerbaik = d; }
         }
-        var indeks = CincinArah.SektorTerdekat(derajat);
-        if (_kandidat >= 0 && _kandidat != indeks && CincinArah.SelisihSudut(derajat, _kandidat * 45) <= CincinArah.HisteresisDerajat) indeks = _kandidat;
-        if (_selesai[indeks])
-        {
-            Batalkan();
-            return (indeks, false, false);
-        }
-        if (indeks == _kandidat) _hitung++;
-        else { _kandidat = indeks; _hitung = 1; }
-        var siap = _hitung >= CincinArah.DwellPerlu;
-        return (indeks, !siap, siap);
+        return terbaik;
     }
 
     public void Selesaikan(int k)
     {
         _selesai[k] = true;
         _terakhirSelesai = k;
-        Batalkan();
     }
 
     /// <summary>Server menolak foto sektor yang sudah terlanjur ditandai selesai: buka lagi.</summary>
@@ -157,11 +156,5 @@ public sealed class PelacakArah
     {
         _selesai[k] = false;
         if (_terakhirSelesai == k) _terakhirSelesai = k - 1;
-    }
-
-    public void Batalkan()
-    {
-        _kandidat = -1;
-        _hitung = 0;
     }
 }

@@ -24,7 +24,7 @@ namespace Presensi;
 /// </summary>
 public partial class DaftarWajahWindow : Window
 {
-    private static readonly TimeSpan JedaAnalisis = TimeSpan.FromMilliseconds(150); // satu analisis pada satu waktu (_sibuk), praktis secepat server menjawab
+    private static readonly TimeSpan JedaAnalisis = TimeSpan.FromMilliseconds(180); // paling banyak dua analisis berjalan bersamaan (_sibuk)
     private const double TahanMs = 500;    // fase hadap lurus: posisi pas harus bertahan sekian ms (penilaian: Services/GeometriWajah)
 
     private const string PetunjukAwal = "Hadap lurus, taruh wajah di dalam lingkaran";
@@ -41,7 +41,7 @@ public partial class DaftarWajahWindow : Window
     private volatile bool _aktif;
     private volatile bool _tertutup;
     private volatile bool _tungguKosong;   // menunggu kamera kosong (orang sebelumnya menyingkir) sebelum orang berikutnya dimulai
-    private int _sibuk;                    // 0/1: satu analisis/pengiriman sekaligus
+    private int _sibuk;                    // analisis yang sedang berjalan (maksimal 2: frame berikut tidak menunggu jawaban sebelumnya)
     private DateTime _terakhirAnalisis = DateTime.MinValue;
     private readonly PenahanPosisi _penahan = new(TahanMs);
     private volatile int _kotakW;          // ukuran kanvas pratinjau (diperbarui di UI thread, dibaca thread analisis)
@@ -74,7 +74,7 @@ public partial class DaftarWajahWindow : Window
         if (!_aktif || _tertutup) return;
         var sekarang = DateTime.UtcNow;
         if (sekarang - _terakhirAnalisis < JedaAnalisis) return;
-        if (Interlocked.CompareExchange(ref _sibuk, 1, 0) != 0) return;
+        if (Interlocked.Increment(ref _sibuk) > 2) { Interlocked.Decrement(ref _sibuk); return; }
         _terakhirAnalisis = sekarang;
         Cv2.ImEncode(".jpg", frame, out byte[] jpeg);
         _ = ProsesAsync(jpeg, frame.Width, frame.Height);
@@ -120,10 +120,14 @@ public partial class DaftarWajahWindow : Window
                 if (!siapLurus) { Tampil("Tahan posisi...", true, isi); return; }
                 _penahan.Reset();
                 // Langsung lanjut ke delapan arah; foto depan dikirim di latar belakang (bila ditolak, kembali ke sini).
-                _acuanYaw = yawLurus;
-                _acuanPitch = pitchLurus;
-                lock (_kunci) _pelacak.Reset();
-                _putar = true;
+                lock (_kunci)
+                {
+                    if (_putar) return; // analisis lain yang berjalan bersamaan sudah memulainya
+                    _acuanYaw = yawLurus;
+                    _acuanPitch = pitchLurus;
+                    _pelacak.Reset();
+                    _putar = true;
+                }
                 Antrekan(jenis, orang, "front", jpeg, yawLurus, pitchLurus);
                 Tampil("Wajah depan terekam. Gerakkan kepala ke arah panah", true, tahanPesanMs: 1500);
                 return;
@@ -131,23 +135,21 @@ public partial class DaftarWajahWindow : Window
 
             // Fase 2: delapan arah, diukur relatif terhadap pose hadap lurus.
             var ganggu = CincinArah.NilaiKetampakan(a, frameW, frameH, _kotakW, _kotakH);
-            if (ganggu is not null) { lock (_kunci) _pelacak.Batalkan(); Tampil(ganggu, false); return; }
-            if (a.PoseYaw is not { } yaw || a.PosePitch is not { } pitch) { lock (_kunci) _pelacak.Batalkan(); Tampil("Pose wajah belum terbaca, tahan sebentar", false); return; }
+            if (ganggu is not null) { Tampil(ganggu, false); return; }
+            if (a.PoseYaw is not { } yaw || a.PosePitch is not { } pitch) { Tampil("Pose wajah belum terbaca, tahan sebentar", false); return; }
             var (mag, derajat) = CincinArah.Vektor(yaw, pitch, _acuanYaw, _acuanPitch);
-            if (mag > CincinArah.MagMaks) { lock (_kunci) _pelacak.Batalkan(); Tampil("Terlalu jauh menoleh, kembali sedikit", false, 0, mag, derajat); return; }
+            if (mag > CincinArah.MagMaks) { Tampil("Terlalu jauh menoleh, kembali sedikit", false); return; }
 
             int indeks, tujuan;
-            bool siap;
             lock (_kunci)
             {
-                var hasil = _pelacak.Catat(true, mag, derajat);
-                indeks = hasil.Indeks;
-                siap = hasil.Siap;
-                if (siap) _pelacak.Selesaikan(indeks); // sektor langsung hijau; pengiriman menyusul
+                indeks = _pelacak.Catat(mag, derajat);
+                if (indeks >= 0) _pelacak.Selesaikan(indeks); // sektor langsung hijau; pengiriman menyusul
                 tujuan = _pelacak.Tujuan();
             }
-            if (siap) Antrekan(jenis, orang, CincinArah.Kode[indeks], jpeg, _acuanYaw, _acuanPitch);
-            Tampil(tujuan >= 0 ? CincinArah.Perintah[tujuan] : "Selesai merekam, tunggu sebentar...", siap, 0, mag, derajat);
+            if (indeks >= 0) Antrekan(jenis, orang, CincinArah.Kode[indeks], jpeg, _acuanYaw, _acuanPitch);
+            var sedikitLagi = indeks < 0 && tujuan >= 0 && mag >= 0.4 && CincinArah.SelisihSudut(derajat, tujuan * 45) <= CincinArah.ToleransiIsi;
+            Tampil(tujuan < 0 ? "Selesai merekam, tunggu sebentar..." : sedikitLagi ? $"Sedikit lagi ke {CincinArah.Nama[tujuan]}" : CincinArah.Perintah[tujuan], indeks >= 0);
         }
         catch (Exception ex)
         {
@@ -155,14 +157,13 @@ public partial class DaftarWajahWindow : Window
         }
         finally
         {
-            Interlocked.Exchange(ref _sibuk, 0);
+            Interlocked.Decrement(ref _sibuk);
         }
     }
 
     private void Batal()
     {
         _penahan.Reset();
-        lock (_kunci) _pelacak.Batalkan();
     }
 
     // ---- antrean kirim ----
@@ -236,15 +237,15 @@ public partial class DaftarWajahWindow : Window
         }
     }
 
-    /// <summary>Petunjuk + gambar cincin. tahan = isi busur fase hadap lurus (0..1); mag/derajat = arah kepala saat ini (titik di cincin).</summary>
-    private void Tampil(string petunjuk, bool bagus, double tahan = 0, double mag = 0, double derajat = 0, int tahanPesanMs = 0)
+    /// <summary>Petunjuk + gambar cincin. tahan = isi busur fase hadap lurus (0..1).</summary>
+    private void Tampil(string petunjuk, bool bagus, double tahan = 0, int tahanPesanMs = 0)
     {
         if (_tertutup) return;
         Gambar gambar;
         int selesai;
         lock (_kunci)
         {
-            gambar = new Gambar(_putar, _pelacak.Isi(), _putar ? _pelacak.Tujuan() : -1, bagus, tahan, mag, derajat);
+            gambar = new Gambar(_putar, _pelacak.Isi(), _putar ? _pelacak.Tujuan() : -1, bagus, tahan);
             selesai = _pelacak.JumlahSelesai;
         }
         var sesi = _sesi;
@@ -264,18 +265,16 @@ public partial class DaftarWajahWindow : Window
 
     private sealed class Gambar
     {
-        public Gambar(bool putar, double[] isi, int tujuan, bool bagus, double tahan, double mag, double derajat)
+        public Gambar(bool putar, double[] isi, int tujuan, bool bagus, double tahan)
         {
-            Putar = putar; Isi = isi; Tujuan = tujuan; Bagus = bagus; Tahan = tahan; Mag = mag; Derajat = derajat;
+            Putar = putar; Isi = isi; Tujuan = tujuan; Bagus = bagus; Tahan = tahan;
         }
         public bool Putar { get; }
         public double[] Isi { get; }
         public int Tujuan { get; }
         public bool Bagus { get; }
         public double Tahan { get; }
-        public double Mag { get; }
-        public double Derajat { get; }
-        public static Gambar Awal() => new(false, new double[CincinArah.JumlahArah], -1, false, 0, 0, 0);
+        public static Gambar Awal() => new(false, new double[CincinArah.JumlahArah], -1, false, 0);
     }
 
     private Gambar? _gambar;
@@ -354,21 +353,6 @@ public partial class DaftarWajahWindow : Window
             panah.Points.Add(Titik(r - 34, 18));
             panah.Points.Add(Titik(r - 34, -18));
             CincinCanvas.Children.Add(panah);
-        }
-
-        // Titik arah kepala saat ini.
-        if (g.Putar && g.Mag >= 0.3)
-        {
-            var rad = -g.Derajat * Math.PI / 180;
-            var jari = g.Mag >= CincinArah.MagMin ? 9.0 : 7.0;
-            var titik = new Ellipse
-            {
-                Width = jari * 2, Height = jari * 2, Fill = g.Mag >= CincinArah.MagMin ? hijau : putih, Stroke = alas, StrokeThickness = 2.5,
-                Opacity = Math.Min(1, g.Mag / CincinArah.MagMin),
-            };
-            Canvas.SetLeft(titik, cx + Math.Cos(rad) * (r + 17) - jari);
-            Canvas.SetTop(titik, cy + Math.Sin(rad) * (r + 17) - jari);
-            CincinCanvas.Children.Add(titik);
         }
     }
 
