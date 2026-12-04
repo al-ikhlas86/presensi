@@ -68,6 +68,26 @@ public static class UpdateService
         public string Staging { get; set; } = "";
     }
 
+    // Batas GitHub (2026-12-04): tanpa token hanya 60 permintaan per jam per alamat internet, DIBAGI semua PC sekolah. Berhenti mengecek sendiri sebelum kuota
+    // habis dan patuhi waktu tunggu yang diminta GitHub (403/429). Jangan mempersingkat jadwal tanpa menghitung ulang kuota ini.
+    private const int SisaKuotaMinimum = 10;
+    private static readonly TimeSpan JarakCekMinimum = TimeSpan.FromMinutes(1);
+    private static DateTime _tungguGithubSampaiUtc = DateTime.MinValue;
+
+    private static void BacaKuota(HttpResponseMessage resp)
+    {
+        long Angka(string nama) => resp.Headers.TryGetValues(nama, out var v) && long.TryParse(v.FirstOrDefault(), out var n) ? n : -1;
+        var sisa = Angka("X-RateLimit-Remaining");
+        var ulang = Angka("X-RateLimit-Reset");
+        var ditolak = (int)resp.StatusCode == 403 || (int)resp.StatusCode == 429;
+        if (!ditolak && (sisa < 0 || sisa > SisaKuotaMinimum)) return;
+        var sampai = ulang > 0 ? DateTimeOffset.FromUnixTimeSeconds(ulang).UtcDateTime : DateTime.UtcNow.AddHours(1);
+        if (resp.Headers.RetryAfter?.Delta is { } jeda) sampai = DateTime.UtcNow + jeda;
+        _tungguGithubSampaiUtc = sampai;
+    }
+
+    private static DateTime _cekTerakhirUtc = DateTime.MinValue;
+
     private static string DataLokal => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Presensi");
     private static string AkarUpdate => Path.Combine(DataLokal, "update");
     private static string BerkasStatus => Path.Combine(DataLokal, "update_state.json");
@@ -185,6 +205,8 @@ public static class UpdateService
 
     private static async Task<string?> PeriksaCoreAsync()
     {
+        if (DateTime.UtcNow < _tungguGithubSampaiUtc || DateTime.UtcNow - _cekTerakhirUtc < JarakCekMinimum) return VersiSiap();
+        _cekTerakhirUtc = DateTime.UtcNow;
         var installed = Terpasang();
         Log.Info($"[Update] Cek rilis terbaru via GitHub API (versi terpasang {installed})");
 
@@ -268,6 +290,7 @@ public static class UpdateService
     private static async Task<string> HttpGetStringAsync(HttpClient http, string url, CancellationToken ct)
     {
         using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+        BacaKuota(resp);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
     }

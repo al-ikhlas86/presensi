@@ -12,7 +12,7 @@ public partial class App : Application
     // cek sekali saat buka SAJA tidak cukup, jadi diulang berkala supaya
     // kiosk yang jarang dimatikan tetap kebagian update tanpa perlu restart
     // manual dari siapa pun.
-    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromMinutes(30);
     private readonly DispatcherTimer _updateTimer = new() { Interval = UpdateCheckInterval };
     private readonly DispatcherTimer _sepiTimer = new() { Interval = TimeSpan.FromMinutes(1) };
 
