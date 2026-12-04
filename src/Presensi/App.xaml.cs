@@ -52,6 +52,14 @@ public partial class App : Application
         // Mutex di atas).
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        // Ikon diklik lagi selagi helper menyalin pembaruan: jangan ikut menjalankan (berkas akan terkunci dan pemasangan gagal).
+        if (UpdateService.SedangDipasang())
+        {
+            MessageBox.Show("Pembaruan Presensi sedang dipasang. Tunggu sebentar, aplikasi akan terbuka sendiri. Jangan matikan PC.", "Presensi", MessageBoxButton.OK, MessageBoxImage.Information);
+            Shutdown();
+            return;
+        }
+
         _singleInstanceMutex = new Mutex(true, "Presensi_AlIkhlas86_SingleInstance", out var createdNew);
         if (!createdNew)
         {
@@ -78,7 +86,7 @@ public partial class App : Application
     // pemeriksaan/unduhan berlangsung di latar belakang (lihat UpdateService.cs).
     private async System.Threading.Tasks.Task RunStartupSequenceAsync()
     {
-        if (!UpdateService.LewatiSesiIni && UpdateService.VersiSiap() is { } versiSiap)
+        if (!UpdateService.LewatiSesiIni && UpdateService.VersiPerluDipasang() is { } versiSiap)
         {
             var splash = new UpdateCheckWindow();
             splash.Show();
