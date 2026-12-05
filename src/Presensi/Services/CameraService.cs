@@ -24,6 +24,49 @@ public sealed class CameraService : ICameraService
     private VideoCapture? _capture;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private int _index;
+
+    // Kamera membeku (2026-12-05): driver terus "berhasil" membaca tetapi memberi frame lama yang sama. Layar tampak diam dan orang di frame itu
+    // dikenali berulang-ulang. Sensor kamera hidup selalu berderau, jadi hampir semua piksel sama persis selama beberapa detik = beku.
+    private const double AmbangPikselSama = 0.995;
+    private static readonly TimeSpan LamaBeku = TimeSpan.FromSeconds(5);
+    private Mat? _sebelumnya;
+    private DateTime? _samaSejak;
+
+    private bool Membeku(Mat frame)
+    {
+        using var abu = new Mat();
+        Cv2.CvtColor(frame, abu, ColorConversionCodes.BGR2GRAY);
+        var kecil = new Mat();
+        Cv2.Resize(abu, kecil, new OpenCvSharp.Size(160, 120), 0, 0, InterpolationFlags.Nearest); // nearest: nilai piksel asli, derau tidak terhapus
+        var sama = false;
+        if (_sebelumnya is not null)
+        {
+            using var beda = new Mat();
+            Cv2.Absdiff(kecil, _sebelumnya, beda);
+            var bagianSama = 1.0 - Cv2.CountNonZero(beda) / (double)(kecil.Rows * kecil.Cols);
+            // Gambar hitam pekat (lensa tertutup) memang tidak berubah: bukan beku.
+            sama = bagianSama >= AmbangPikselSama && Cv2.Mean(kecil).Val0 >= AmbangGambarHitam;
+        }
+        _sebelumnya?.Dispose();
+        _sebelumnya = kecil;
+        if (!sama) { _samaSejak = null; return false; }
+        _samaSejak ??= DateTime.UtcNow;
+        return DateTime.UtcNow - _samaSejak >= LamaBeku;
+    }
+
+    private void BukaUlang(CancellationToken token)
+    {
+        _capture?.Release();
+        _capture?.Dispose();
+        _capture = null;
+        _sebelumnya?.Dispose();
+        _sebelumnya = null;
+        _samaSejak = null;
+        if (token.WaitHandle.WaitOne(1500)) return;
+        _capture = BukaKamera(_index);
+        if (_capture is not null) Log.Info($"[Kamera] index {_index} dibuka ulang.");
+    }
 
     public bool IsRunning { get; private set; }
     public bool PreviewEnabled { get; set; } = true;
@@ -135,6 +178,7 @@ public sealed class CameraService : ICameraService
             return;
         }
 
+        _index = cameraIndex ?? 0;
         _cts = new CancellationTokenSource();
         IsRunning = true;
         _loopTask = Task.Run(() => CaptureLoop(_cts.Token));
@@ -172,11 +216,20 @@ public sealed class CameraService : ICameraService
                     {
                         CameraError?.Invoke(this, "Kamera tidak merespons - cek koneksi kabel/USB.");
                         consecutiveFailures = 0;
+                        BukaUlang(token); // juga memulihkan kamera yang sempat dicabut
                     }
                     Thread.Sleep(CaptureIntervalMs);
                     continue;
                 }
                 consecutiveFailures = 0;
+
+                if (Membeku(frame))
+                {
+                    Log.Warn("[Kamera] gambar membeku - kamera dibuka ulang.");
+                    CameraError?.Invoke(this, "Gambar kamera berhenti bergerak - membuka ulang kamera...");
+                    BukaUlang(token);
+                    continue;
+                }
 
                 // Frame MENTAH dulu ke konsumen pengenalan wajah - SEBELUM
                 // preview/filter apa pun menyentuhnya.

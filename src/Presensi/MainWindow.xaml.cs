@@ -505,7 +505,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await _api.IdentifyFaceAsync(jpegBytes, _mode).ConfigureAwait(false);
-            HandleAttendanceResult(result);
+            HandleAttendanceResult(result, dariWajah: true);
         }
         catch (Exception ex)
         {
@@ -618,7 +618,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HandleAttendanceResult(AttendanceResult result)
+    // Orang yang masih berdiri di depan kamera tidak perlu diberi tahu "sudah tercatat" terus-menerus: tampil sekali, muncul lagi hanya setelah
+    // dia tidak terlihat selama JedaUlangPemberitahuan. Scan kartu tidak terkena (tiap scan adalah tindakan sengaja).
+    private static readonly TimeSpan JedaUlangPemberitahuan = TimeSpan.FromSeconds(15);
+    private string _terakhirDiberitahu = "";
+    private DateTime _terakhirTerlihat = DateTime.MinValue;
+
+    private void HandleAttendanceResult(AttendanceResult result, bool dariWajah = false)
     {
         Dispatcher.BeginInvoke(() =>
         {
@@ -627,6 +633,8 @@ public partial class MainWindow : Window
                 _cooldownUntil = DateTime.UtcNow.Add(CooldownAfterSuccess);
                 StatusText.Text = $"Berhasil - {result.PersonName}";
                 ShowResultOverlay(result.PersonName, _mode == AttendanceMode.Masuk ? "Presensi MASUK tercatat" : "Presensi PULANG tercatat", true);
+                // Baru saja tercatat: jangan langsung disusul pemberitahuan "sudah tercatat" untuk orang yang sama.
+                if (dariWajah) { _terakhirDiberitahu = $"{result.PersonName}|Sudah tercatat presensi {(_mode == AttendanceMode.Masuk ? "masuk" : "pulang")} hari ini."; _terakhirTerlihat = DateTime.UtcNow; }
                 _sound.PlaySuccess();
                 TambahRiwayat(result.PersonName, _mode);
             }
@@ -649,7 +657,10 @@ public partial class MainWindow : Window
                     // Hanya "Sudah tercatat ..." (presensi ganda) yang kuning bercentang. Penolakan lain (mis. "Belum tercatat presensi masuk hari ini,
                     // tidak bisa presensi pulang.") adalah GAGAL: tanda silang merah, bukan centang.
                     var sudahTercatat = (result.Message ?? "").StartsWith("Sudah tercatat", StringComparison.OrdinalIgnoreCase);
-                    ShowResultOverlay(result.PersonName, result.Message ?? "Sudah tercatat sebelumnya", false, gagal: !sudahTercatat);
+                    var kunci = $"{result.PersonName}|{result.Message}";
+                    var ulangan = dariWajah && kunci == _terakhirDiberitahu && DateTime.UtcNow - _terakhirTerlihat < JedaUlangPemberitahuan;
+                    if (dariWajah) { _terakhirDiberitahu = kunci; _terakhirTerlihat = DateTime.UtcNow; }
+                    if (!ulangan) ShowResultOverlay(result.PersonName, result.Message ?? "Sudah tercatat sebelumnya", false, gagal: !sudahTercatat);
                 }
             }
         });
