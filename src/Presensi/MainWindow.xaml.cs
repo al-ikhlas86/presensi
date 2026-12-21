@@ -660,7 +660,13 @@ public partial class MainWindow : Window
                     var kunci = $"{result.PersonName}|{result.Message}";
                     var ulangan = dariWajah && kunci == _terakhirDiberitahu && DateTime.UtcNow - _terakhirTerlihat < JedaUlangPemberitahuan;
                     if (dariWajah) { _terakhirDiberitahu = kunci; _terakhirTerlihat = DateTime.UtcNow; }
-                    if (!ulangan) ShowResultOverlay(result.PersonName, result.Message ?? "Sudah tercatat sebelumnya", false, gagal: !sudahTercatat);
+                    var detail = sudahTercatat
+                        ? $"{result.Message} Silakan giliran berikutnya."
+                        : result.Message ?? "Sudah tercatat sebelumnya";
+                    if (!ulangan) ShowResultOverlay(result.PersonName, detail, false, gagal: !sudahTercatat, lama: sudahTercatat ? (TimeSpan?)TandaSudahTercatatLama : null);
+                    // Orang yang sama masih berdiri di depan kamera: tanda kuning TETAP tampil selama dia terlihat (tanpa animasi ulang), lalu hilang
+                    // sendiri setelah dia pergi. Dulu pemberitahuan ulang hanya ditekan sehingga setelah centang hijau layar tidak memberi tanda apa pun.
+                    else if (sudahTercatat) PertahankanTandaSudahTercatat(result.PersonName, detail);
                 }
             }
         });
@@ -675,7 +681,31 @@ public partial class MainWindow : Window
     private static readonly TimeSpan ResultOverlayDuration = TimeSpan.FromSeconds(2.5);
     private readonly DispatcherTimer _resultOverlayTimer = new();
 
-    private void ShowResultOverlay(string? nama, string detail, bool tercatat, bool gagal = false)
+    // Tanda kuning "sudah tercatat" harus lebih lama dari jeda antar pengenalan (CooldownAfterSuccess + 1 siklus), supaya tidak berkedip selama orangnya masih di depan kamera.
+    private static readonly TimeSpan TandaSudahTercatatLama = TimeSpan.FromSeconds(4.5);
+
+    private void PertahankanTandaSudahTercatat(string? nama, string detail)
+    {
+        try
+        {
+            var sama = ResultOverlay.Visibility == Visibility.Visible && ResultOverlay.Opacity >= 0.99
+                       && ResultName.Text == (nama ?? "") && ResultDetail.Text == detail;
+            if (!sama)
+            {
+                ShowResultOverlay(nama, detail, false, gagal: false, lama: TandaSudahTercatatLama);
+                return;
+            }
+            _resultOverlayTimer.Stop();
+            _resultOverlayTimer.Interval = TandaSudahTercatatLama;
+            _resultOverlayTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Gagal mempertahankan tanda sudah tercatat", ex);
+        }
+    }
+
+    private void ShowResultOverlay(string? nama, string detail, bool tercatat, bool gagal = false, TimeSpan? lama = null)
     {
         try
         {
@@ -695,7 +725,7 @@ public partial class MainWindow : Window
             ResultScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
 
             _resultOverlayTimer.Stop();
-            _resultOverlayTimer.Interval = ResultOverlayDuration;
+            _resultOverlayTimer.Interval = lama ?? ResultOverlayDuration;
             _resultOverlayTimer.Tick -= ResultOverlayTimer_Tick;
             _resultOverlayTimer.Tick += ResultOverlayTimer_Tick;
             _resultOverlayTimer.Start();
